@@ -43,6 +43,7 @@ class Point2VecPCPRefiner(Point2Vec):
         cls_ce_lambda: float = 0.5,
         cls_ce_temperature_s: float = 0.1,
         cls_ce_temperature_t: float = 0.04,
+        cls_ce_scale_by_temperature_sq: bool = False,
         optimizer_adamw_weight_decay: float = 0.05,
         lr_scheduler_linear_warmup_epochs: int = 80,
         lr_scheduler_linear_warmup_start_lr: float = 1e-6,
@@ -105,6 +106,7 @@ class Point2VecPCPRefiner(Point2Vec):
             cls_ce_lambda=cls_ce_lambda,
             cls_ce_temperature_s=cls_ce_temperature_s,
             cls_ce_temperature_t=cls_ce_temperature_t,
+            cls_ce_scale_by_temperature_sq=cls_ce_scale_by_temperature_sq,
             optimizer_adamw_weight_decay=optimizer_adamw_weight_decay,
             lr_scheduler_linear_warmup_epochs=lr_scheduler_linear_warmup_epochs,
             lr_scheduler_linear_warmup_start_lr=lr_scheduler_linear_warmup_start_lr,
@@ -167,7 +169,14 @@ class Point2VecPCPRefiner(Point2Vec):
         embeddings: torch.Tensor,
         centers: torch.Tensor,
         mask: torch.Tensor,
+        teacher_embeddings: Optional[torch.Tensor] = None,
+        teacher_centers: Optional[torch.Tensor] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        if teacher_embeddings is None:
+            teacher_embeddings = embeddings
+        if teacher_centers is None:
+            teacher_centers = centers
+
         B, _, C = embeddings.shape
         pos = self.positional_encoding(centers)
 
@@ -207,7 +216,10 @@ class Point2VecPCPRefiner(Point2Vec):
             prediction_pos = predicted_masked_pos
         predictions = self.regressor((masked_query_embeddings + prediction_pos).reshape(-1, C))
 
-        targets_full, teacher_cls = self.generate_targets(embeddings, pos)
+        teacher_pos = self.positional_encoding(teacher_centers)
+        targets_full, teacher_cls = self.generate_targets(
+            teacher_embeddings, teacher_pos
+        )
         targets = targets_full[mask]
         cls_ce_loss = self.cls_distillation_loss(student_cls, teacher_cls)
 
@@ -227,21 +239,28 @@ class Point2VecPCPRefiner(Point2Vec):
         return predictions, targets, cls_ce_loss, pos_loss
 
     def _perform_step(
-        self, inputs: torch.Tensor
+        self, inputs: torch.Tensor, apply_teacher_view: bool = False
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        tokens, centers = self.tokenizer(inputs)
+        tokens, centers, center_idx = self.tokenizer(inputs, return_center_idx=True)
         mask = self.masking(centers)
-        return self.forward(tokens, centers, mask)
+        teacher_points = self.build_teacher_points(inputs, apply_teacher_view)
+        teacher_tokens, teacher_centers = self.tokenizer(
+            teacher_points, center_idx=center_idx
+        )
+        return self.forward(tokens, centers, mask, teacher_tokens, teacher_centers)
 
     def training_step(self, batch, batch_idx: int) -> torch.Tensor:
         points, _ = batch
         points = self.train_transformations(points)
 
-        x, y, cls_ce_loss, pos_loss = self._perform_step(points)
+        x, y, cls_ce_loss, pos_loss = self._perform_step(
+            points, apply_teacher_view=True
+        )
         ssl_loss = self.loss_func(x, y)
+        weighted_cls_ce_loss = self.weighted_cls_ce_loss(cls_ce_loss)
         loss = (
             ssl_loss
-            + self.cls_ce_lambda * cls_ce_loss
+            + weighted_cls_ce_loss
             + self.hparams.pcp_pos_prediction_lambda * pos_loss  # type: ignore
         )
 
@@ -252,6 +271,18 @@ class Point2VecPCPRefiner(Point2Vec):
             on_step=True,
             on_epoch=True,
             prog_bar=True,
+        )
+        self.log(
+            "train/weighted_cls_ce_loss",
+            weighted_cls_ce_loss,
+            on_step=True,
+            on_epoch=True,
+        )
+        self.log(
+            "train/cls_to_ssl_ratio",
+            weighted_cls_ce_loss.detach() / ssl_loss.detach().clamp_min(1e-8),
+            on_step=True,
+            on_epoch=True,
         )
         self.log(
             "train/pos_loss", pos_loss, on_step=True, on_epoch=True, prog_bar=True
@@ -265,16 +296,25 @@ class Point2VecPCPRefiner(Point2Vec):
         points, _ = batch
         points = self.val_transformations(points)
 
-        x, y, cls_ce_loss, pos_loss = self._perform_step(points)
+        x, y, cls_ce_loss, pos_loss = self._perform_step(
+            points, apply_teacher_view=False
+        )
         ssl_loss = self.loss_func(x, y)
+        weighted_cls_ce_loss = self.weighted_cls_ce_loss(cls_ce_loss)
         loss = (
             ssl_loss
-            + self.cls_ce_lambda * cls_ce_loss
+            + weighted_cls_ce_loss
             + self.hparams.pcp_pos_prediction_lambda * pos_loss  # type: ignore
         )
 
         self.log("val/ssl_loss", ssl_loss, on_epoch=True, prog_bar=True)
         self.log("val/cls_ce_loss", cls_ce_loss, on_epoch=True, prog_bar=True)
+        self.log("val/weighted_cls_ce_loss", weighted_cls_ce_loss, on_epoch=True)
+        self.log(
+            "val/cls_to_ssl_ratio",
+            weighted_cls_ce_loss.detach() / ssl_loss.detach().clamp_min(1e-8),
+            on_epoch=True,
+        )
         self.log("val/pos_loss", pos_loss, on_epoch=True, prog_bar=True)
         self.log("val/loss", loss, on_epoch=True, prog_bar=True)
         self.log("val/pred_std", self.token_std(x))

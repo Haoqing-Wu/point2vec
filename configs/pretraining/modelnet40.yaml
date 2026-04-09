@@ -65,6 +65,7 @@ model:
   transformation_scale_symmetries: [0, 0, 0]
   transformation_rotate_dims: [1]
   transformation_rotate_degs: null
+  teacher_view_rotation: true
   transformation_translate: 0.2
   transformation_height_normalize_dim: 1
   svm_validation:

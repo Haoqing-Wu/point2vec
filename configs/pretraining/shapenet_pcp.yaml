@@ -35,6 +35,7 @@ model:
   cls_ce_lambda: 0.2
   cls_ce_temperature_s: 0.1
   cls_ce_temperature_t: 0.04
+  cls_ce_scale_by_temperature_sq: false
   optimizer_adamw_weight_decay: 0.05
   lr_scheduler_linear_warmup_epochs: 80
   lr_scheduler_linear_warmup_start_lr: 1e-6
@@ -55,6 +56,7 @@ model:
   transformation_scale_symmetries: [1, 0, 1]
   transformation_rotate_dims: [1]
   transformation_rotate_degs: null
+  teacher_view_rotation: true
   transformation_translate: 0.2
   transformation_height_normalize_dim: 1
   pcp_pos_decoder_depth: 2

@@ -8,4 +8,4 @@
 
 set -e
 
-python -m point2vec fit --config "configs/pretraining/shapenet.yaml" --config "configs/wandb/pretraining_shapenet.yaml" "$@"
+python -m point2vec.__main__ fit --config "configs/pretraining/shapenet.yaml" --config "configs/wandb/pretraining_shapenet_pcp_refiner.yaml" --ckpt_path "point2vec-Pretraining-ShapeNet-PCP-Refiner/jtojfake/checkpoints/epoch=222-step=18063.ckpt" "$@"

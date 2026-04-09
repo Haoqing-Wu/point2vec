@@ -49,6 +49,7 @@ class Point2Vec(pl.LightningModule):
         cls_ce_lambda: float = 0.5, # Update_3
         cls_ce_temperature_s: float = 0.1, # Update_3
         cls_ce_temperature_t: float = 0.04, # Update_3
+        cls_ce_scale_by_temperature_sq: bool = False,
         optimizer_adamw_weight_decay: float = 0.05,
         lr_scheduler_linear_warmup_epochs: int = 80,
         lr_scheduler_linear_warmup_start_lr: float = 1e-6,
@@ -67,6 +68,9 @@ class Point2Vec(pl.LightningModule):
         transformation_scale_symmetries: Tuple[int, int, int] = (1, 0, 1),
         transformation_rotate_dims: List[int] = [1],
         transformation_rotate_degs: Optional[int] = None,
+        teacher_view_rotation: bool = False,
+        teacher_view_rotation_dims: Optional[List[int]] = None,
+        teacher_view_rotation_degs: Optional[int] = None,
         transformation_translate: float = 0.2,
         transformation_height_normalize_dim: int = 1,
         svm_validation: Dict[str, pl.LightningDataModule] = {},
@@ -105,6 +109,24 @@ class Point2Vec(pl.LightningModule):
         )
         self.val_transformations = transforms.Compose(
             [build_transformation(name) for name in val_transformations]
+        )
+        teacher_rotate_dims = (
+            transformation_rotate_dims
+            if teacher_view_rotation_dims is None
+            else teacher_view_rotation_dims
+        )
+        teacher_rotate_degs = (
+            transformation_rotate_degs
+            if teacher_view_rotation_degs is None
+            else teacher_view_rotation_degs
+        )
+        self.teacher_view_transform = (
+            transforms.PointcloudRotation(
+                dims=teacher_rotate_dims,
+                deg=teacher_rotate_degs,
+            )
+            if teacher_view_rotation
+            else None
         )
 
         self.positional_encoding = nn.Sequential(
@@ -184,6 +206,7 @@ class Point2Vec(pl.LightningModule):
         self.cls_ce_lambda = cls_ce_lambda
         self.cls_ce_temperature_s = cls_ce_temperature_s
         self.cls_ce_temperature_t = cls_ce_temperature_t
+        self.cls_ce_scale_by_temperature_sq = cls_ce_scale_by_temperature_sq
     
     def setup(self, stage: Optional[str] = None) -> None:
         self.teacher = EMA(
@@ -253,17 +276,29 @@ class Point2Vec(pl.LightningModule):
 
         student_log_prob = F.log_softmax(student_logits, dim=-1)
         loss = -(teacher_prob * student_log_prob).sum(dim=-1).mean()
-        return loss * (temperature_s ** 2)
+        if self.cls_ce_scale_by_temperature_sq:
+            loss = loss * (temperature_s ** 2)
+        return loss
+
+    def weighted_cls_ce_loss(self, cls_ce_loss: torch.Tensor) -> torch.Tensor:
+        return self.cls_ce_lambda * cls_ce_loss
 
     def forward(
         self,
         embeddings: torch.Tensor,
         centers: torch.Tensor,
         mask: torch.Tensor,
+        teacher_embeddings: Optional[torch.Tensor] = None,
+        teacher_centers: Optional[torch.Tensor] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         # tokens: (B, T, C)
         # centers: (B, T, 3)
         # mask: (B, T)
+
+        if teacher_embeddings is None:
+            teacher_embeddings = embeddings
+        if teacher_centers is None:
+            teacher_centers = centers
 
         w = mask.unsqueeze(-1).type_as(embeddings)
         corrupted_embeddings = (1 - w) * embeddings + w * self.mask_token
@@ -293,7 +328,10 @@ class Point2Vec(pl.LightningModule):
                 decoder_output_tokens[:, -masked_embeddings.shape[1] :].reshape(-1, C)
             )
             # Update_3: keep masked-token regression and add cls-token distillation.
-            targets_full, teacher_cls = self.generate_targets(embeddings, pos)
+            teacher_pos = self.positional_encoding(teacher_centers)
+            targets_full, teacher_cls = self.generate_targets(
+                teacher_embeddings, teacher_pos
+            )
             targets = targets_full[mask]
             cls_ce_loss = self.cls_distillation_loss(student_cls, teacher_cls)
 
@@ -307,18 +345,35 @@ class Point2Vec(pl.LightningModule):
 
             predictions = self.regressor(output_embeddings[mask])
             # Update_3: use teacher cls token as the distillation target.
-            targets_full, teacher_cls = self.generate_targets(embeddings, pos)
+            teacher_pos = self.positional_encoding(teacher_centers)
+            targets_full, teacher_cls = self.generate_targets(
+                teacher_embeddings, teacher_pos
+            )
             targets = targets_full[mask]
             cls_ce_loss = self.cls_distillation_loss(student_cls, teacher_cls)
 
 
         return predictions, targets, cls_ce_loss
 
-    def _perform_step(self, inputs: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    def build_teacher_points(self, inputs: torch.Tensor, apply_teacher_view: bool) -> torch.Tensor:
+        teacher_points = inputs.clone()
+        if apply_teacher_view and self.teacher_view_transform is not None:
+            teacher_points = self.teacher_view_transform(teacher_points)
+        return teacher_points
+
+    def _perform_step(
+        self, inputs: torch.Tensor, apply_teacher_view: bool = False
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         # inputs: (B, N, 3)
-        tokens, centers = self.tokenizer(inputs)  # (B, T, C), (B, T, 3)
+        tokens, centers, center_idx = self.tokenizer(
+            inputs, return_center_idx=True
+        )  # (B, T, C), (B, T, 3), (B, T)
         mask = self.masking(centers)  # (B, T)
-        return self.forward(tokens, centers, mask)
+        teacher_points = self.build_teacher_points(inputs, apply_teacher_view)
+        teacher_tokens, teacher_centers = self.tokenizer(
+            teacher_points, center_idx=center_idx
+        )
+        return self.forward(tokens, centers, mask, teacher_tokens, teacher_centers)
 
     def training_step(self, batch, batch_idx: int) -> torch.Tensor:
         # inputs: (B, N, 3)
@@ -326,13 +381,26 @@ class Point2Vec(pl.LightningModule):
         points = self.train_transformations(points)
 
         # Update_3: combine original ssl loss with cls CE loss.
-        x, y, cls_ce_loss = self._perform_step(points)
+        x, y, cls_ce_loss = self._perform_step(points, apply_teacher_view=True)
         ssl_loss = self.loss_func(x, y)
-        loss = ssl_loss + self.cls_ce_lambda * cls_ce_loss  # type: ignore
+        weighted_cls_ce_loss = self.weighted_cls_ce_loss(cls_ce_loss)
+        loss = ssl_loss + weighted_cls_ce_loss
 
 
         self.log("train/ssl_loss", ssl_loss, on_step=True, on_epoch=True, prog_bar=True)
         self.log("train/cls_ce_loss", cls_ce_loss, on_step=True, on_epoch=True, prog_bar=True)
+        self.log(
+            "train/weighted_cls_ce_loss",
+            weighted_cls_ce_loss,
+            on_step=True,
+            on_epoch=True,
+        )
+        self.log(
+            "train/cls_to_ssl_ratio",
+            weighted_cls_ce_loss.detach() / ssl_loss.detach().clamp_min(1e-8),
+            on_step=True,
+            on_epoch=True,
+        )
         self.log("train/loss", loss, on_step=True, on_epoch=True, prog_bar=True)
 
         self.log("train/pred_std", self.token_std(x))
@@ -348,12 +416,19 @@ class Point2Vec(pl.LightningModule):
         points = self.val_transformations(points)
 
         # Update_3: validate with the new cls-token distillation objective.
-        x, y, cls_ce_loss = self._perform_step(points)
+        x, y, cls_ce_loss = self._perform_step(points, apply_teacher_view=False)
         ssl_loss = self.loss_func(x, y)
-        loss = ssl_loss + self.cls_ce_lambda * cls_ce_loss  # type: ignore
+        weighted_cls_ce_loss = self.weighted_cls_ce_loss(cls_ce_loss)
+        loss = ssl_loss + weighted_cls_ce_loss
 
         self.log("val/ssl_loss", ssl_loss, on_epoch=True, prog_bar=True)
         self.log("val/cls_ce_loss", cls_ce_loss, on_epoch=True, prog_bar=True)
+        self.log("val/weighted_cls_ce_loss", weighted_cls_ce_loss, on_epoch=True)
+        self.log(
+            "val/cls_to_ssl_ratio",
+            weighted_cls_ce_loss.detach() / ssl_loss.detach().clamp_min(1e-8),
+            on_epoch=True,
+        )
         self.log("val/loss", loss, on_epoch=True, prog_bar=True)
 
         self.log("val/pred_std", self.token_std(x))

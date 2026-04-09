@@ -19,6 +19,7 @@ if __name__ == "__main__":
             "precision": 16,
             "max_epochs": 300,
             "track_grad_norm": 2,
+            "log_every_n_steps": 10,
             "callbacks": [
                 LearningRateMonitor(),
                 ModelCheckpoint(save_on_train_epoch_end=True),

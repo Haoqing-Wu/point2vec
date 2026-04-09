@@ -1,4 +1,4 @@
-from typing import Tuple
+from typing import Optional, Tuple
 
 import torch
 import torch.nn as nn
@@ -28,11 +28,19 @@ class PointcloudGrouping(nn.Module):
         self.group_size = group_size
         self.group_radius = group_radius
 
-    def forward(self, points: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+    def forward(
+        self,
+        points: torch.Tensor,
+        center_idx: Optional[torch.Tensor] = None,
+        return_center_idx: bool = False,
+    ) -> Tuple[torch.Tensor, torch.Tensor] | Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         # points: (B, N, C)
-        group_centers, _ = sample_farthest_points(
-            points[:, :, :3].float(), K=self.num_groups, random_start_point=True
-        )  # (B, G, 3)
+        if center_idx is None:
+            group_centers, center_idx = sample_farthest_points(
+                points[:, :, :3].float(), K=self.num_groups, random_start_point=True
+            )  # (B, G, 3), (B, G)
+        else:
+            group_centers = masked_gather(points[:, :, :3], center_idx)
         if self.group_radius is None:
             _, idx, _ = knn_points(
                 group_centers.float(),
@@ -57,6 +65,8 @@ class PointcloudGrouping(nn.Module):
             groups = (
                 groups / self.group_radius
             )  # proposed by PointNeXT to make relative coordinates less small
+        if return_center_idx:
+            return groups, group_centers, center_idx
         return groups, group_centers  # (B, G, K, C), (B, G, 3)
 
 
@@ -105,15 +115,28 @@ class PointcloudTokenizer(nn.Module):
         )
         self.embedding = MiniPointNet(3, token_dim)
 
-    def forward(self, points: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+    def forward(
+        self,
+        points: torch.Tensor,
+        center_idx: Optional[torch.Tensor] = None,
+        return_center_idx: bool = False,
+    ) -> Tuple[torch.Tensor, torch.Tensor] | Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         # points: (B, N, 3)
         group: torch.Tensor
         group_center: torch.Tensor
         tokens: torch.Tensor
 
-        group, group_center = self.grouping(points)  # (B, G, K, C), (B, G, 3)
+        grouping_output = self.grouping(
+            points, center_idx=center_idx, return_center_idx=return_center_idx
+        )
+        if return_center_idx:
+            group, group_center, center_idx = grouping_output
+        else:
+            group, group_center = grouping_output
         B, G, S, C = group.shape
         tokens = self.embedding(group.reshape(B * G, S, C)).reshape(
             B, G, self.token_dim
         )  # (B, G, C')
+        if return_center_idx:
+            return tokens, group_center, center_idx
         return tokens, group_center
