@@ -8,4 +8,4 @@
 
 set -e
 
-python -m point2vec.pretrain_dino_dv_asym fit --config "configs/pretraining/shapenet_dino_dv_asym.yaml" --config "configs/wandb/pretraining_shapenet_dino_dv_asym.yaml" --trainer.devices=[0] --trainer.check_val_every_n_epoch=10 --data.in_memory true "$@"
+python -m point2vec.pretrain_dino_dv_asym fit --config "configs/pretraining/shapenet_dino_dv_asym.yaml" --config "configs/wandb/pretraining_shapenet_pcp_refiner.yaml" --trainer.devices=[0] --trainer.check_val_every_n_epoch=10 --data.in_memory true "$@"

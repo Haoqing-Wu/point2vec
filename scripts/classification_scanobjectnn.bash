@@ -8,4 +8,4 @@
 
 set -e
 
-python -m point2vec.tasks.classification fit --config "configs/classification/scanobjectnn.yaml" --config "configs/wandb/classification_scanobjectnn.yaml" --model.pretrained_ckpt_path "point2vec-Pretraining-ShapeNet-PCP-Refiner/25l240t9/checkpoints/epoch=242-step=19683.ckpt" --model.cls_head_pooling "mean+max+cls_token" "$@"
+python -m point2vec.tasks.classification fit --config "configs/classification/scanobjectnn.yaml" --config "configs/classification/_pretrained.yaml" --config "configs/wandb/classification_scanobjectnn.yaml" --model.pretrained_ckpt_path "point2vec-Pretraining-ShapeNet-PCP-Refiner/wz6oxnr4/checkpoints/epoch=299-step=24300.ckpt" --model.cls_head_pooling "mean+max+cls_token" "$@"

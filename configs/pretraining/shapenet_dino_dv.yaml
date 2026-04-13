@@ -2,7 +2,7 @@
 seed_everything: 0
 trainer:
   sync_batchnorm: true
-  max_epochs: 800
+  max_epochs: 300
   precision: 16
 model:
   tokenizer_num_groups: 64
@@ -29,7 +29,7 @@ model:
   d2v_target_norm: layer
   d2v_ema_tau_min: 0.9998
   d2v_ema_tau_max: 0.99999
-  d2v_ema_tau_epochs: 200
+  d2v_ema_tau_epochs: 300
   loss: smooth_l1
   learning_rate: 1e-3
   cls_ce_lambda: 0.5
@@ -37,7 +37,7 @@ model:
   cls_ce_temperature_t: 0.04
   cls_ce_scale_by_temperature_sq: true
   optimizer_adamw_weight_decay: 0.05
-  lr_scheduler_linear_warmup_epochs: 80
+  lr_scheduler_linear_warmup_epochs: 30
   lr_scheduler_linear_warmup_start_lr: 1e-6
   lr_scheduler_cosine_eta_min: 1e-6
   # DINO projection head params
@@ -46,10 +46,10 @@ model:
   teacher_center_momentum: 0.99
   # Dual-view consistency params
   consistency_lambda: 0.5
-  consistency_warmup_epochs: 80
+  consistency_warmup_epochs: 30
   # Cross-prediction params
   cross_prediction_lambda: 0.3
-  cross_prediction_warmup_epochs: 80
+  cross_prediction_warmup_epochs: 60
   train_transformations:
   - "subsample"
   - "scale"

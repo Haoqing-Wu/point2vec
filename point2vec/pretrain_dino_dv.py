@@ -1,3 +1,4 @@
+import torch
 from pytorch_lightning.callbacks import LearningRateMonitor, ModelCheckpoint
 from pytorch_lightning.cli import LightningCLI
 
@@ -10,6 +11,7 @@ from point2vec.datasets import (  # allow shorthand notation
 from point2vec.models import Point2VecDINODualView
 
 if __name__ == "__main__":
+    torch.set_float32_matmul_precision("medium")
     cli = LightningCLI(
         Point2VecDINODualView,
         trainer_defaults={

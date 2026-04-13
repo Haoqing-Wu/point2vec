@@ -39,8 +39,8 @@ class Point2VecDINODualView(Point2VecDINO):
         d2v_target_layer_part: str = "final",
         d2v_target_layer_norm: Optional[str] = "layer",
         d2v_target_norm: Optional[str] = "layer",
-        d2v_ema_tau_max: Optional[float] = 0.9998,
-        d2v_ema_tau_min: Optional[float] = 0.99999,
+        d2v_ema_tau_max: Optional[float] = 0.99999,
+        d2v_ema_tau_min: Optional[float] = 0.9998,
         d2v_ema_tau_epochs: int = 200,
         loss: str = "smooth_l1",
         learning_rate: float = 1e-3,
@@ -48,6 +48,7 @@ class Point2VecDINODualView(Point2VecDINO):
         cls_ce_temperature_s: float = 0.1,
         cls_ce_temperature_t: float = 0.04,
         cls_ce_scale_by_temperature_sq: bool = False,
+        cls_ce_warmup_epochs: int = 0,
         optimizer_adamw_weight_decay: float = 0.05,
         lr_scheduler_linear_warmup_epochs: int = 80,
         lr_scheduler_linear_warmup_start_lr: float = 1e-6,
@@ -82,6 +83,7 @@ class Point2VecDINODualView(Point2VecDINO):
         # Dual-view consistency params
         consistency_lambda: float = 0.5,
         consistency_warmup_epochs: int = 80,
+        consistency_temperature: float = 0.1,
         # Cross-prediction params
         cross_prediction_lambda: float = 0.3,
         cross_prediction_warmup_epochs: int = 80,
@@ -118,6 +120,7 @@ class Point2VecDINODualView(Point2VecDINO):
             cls_ce_temperature_s=cls_ce_temperature_s,
             cls_ce_temperature_t=cls_ce_temperature_t,
             cls_ce_scale_by_temperature_sq=cls_ce_scale_by_temperature_sq,
+            cls_ce_warmup_epochs=cls_ce_warmup_epochs,
             optimizer_adamw_weight_decay=optimizer_adamw_weight_decay,
             lr_scheduler_linear_warmup_epochs=lr_scheduler_linear_warmup_epochs,
             lr_scheduler_linear_warmup_start_lr=lr_scheduler_linear_warmup_start_lr,
@@ -238,6 +241,21 @@ class Point2VecDINODualView(Point2VecDINO):
                 )
 
         return loss
+
+    # ------------------------------------------------------------------
+    # Cross-view contrastive consistency (InfoNCE)
+    # ------------------------------------------------------------------
+
+    def _compute_consistency_loss(
+        self,
+        cls1: torch.Tensor,
+        cls2: torch.Tensor,
+    ) -> torch.Tensor:
+        z1 = F.normalize(cls1, dim=-1)
+        z2 = F.normalize(cls2, dim=-1)
+        sim = z1 @ z2.T / self.hparams.consistency_temperature  # type: ignore
+        labels = torch.arange(sim.shape[0], device=sim.device)
+        return (F.cross_entropy(sim, labels) + F.cross_entropy(sim.T, labels)) / 2
 
     # ------------------------------------------------------------------
     # Loss weighting with linear warmup
@@ -361,8 +379,8 @@ class Point2VecDINODualView(Point2VecDINO):
         # -- CLS distillation (averaged, single center update) --
         cls_ce_loss = self._cls_distillation_both_views(cls1, cls2, teacher_cls)
 
-        # -- Cross-view CLS consistency --
-        consistency_loss = 1 - F.cosine_similarity(cls1, cls2, dim=-1).mean()
+        # -- Cross-view CLS consistency (InfoNCE) --
+        consistency_loss = self._compute_consistency_loss(cls1, cls2)
 
         return (
             pred_self1,

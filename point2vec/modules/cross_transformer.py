@@ -2,6 +2,7 @@ from typing import List, Optional, Tuple
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from timm.models.layers import DropPath
 
 from point2vec.modules.transformer import Block, TransformerEncoderOutput
@@ -48,7 +49,7 @@ class CrossAttention(nn.Module):
         head_dim = dim // num_heads
         self.scale = qk_scale or head_dim**-0.5
         self.qkv = nn.Linear(dim, dim * 3, bias=qkv_bias)
-        self.attn_drop = nn.Dropout(attn_drop)
+        self.attn_drop_p = attn_drop
         self.proj = nn.Linear(dim, dim)
         self.proj_drop = nn.Dropout(proj_drop)
 
@@ -56,6 +57,7 @@ class CrossAttention(nn.Module):
         self, x_vis: torch.Tensor, x_mask: Optional[torch.Tensor] = None
     ) -> Tuple[torch.Tensor, Optional[torch.Tensor]]:
         bsz, num_vis, dim = x_vis.shape
+        drop_p = self.attn_drop_p if self.training else 0.0
         if x_mask is None:
             qkv = (
                 self.qkv(x_vis)
@@ -63,9 +65,10 @@ class CrossAttention(nn.Module):
                 .permute(2, 0, 3, 1, 4)
             )
             q, k, v = qkv[0], qkv[1], qkv[2]
-            vis_attn = (q @ k.transpose(-2, -1)) * self.scale
-            vis_attn = self.attn_drop(vis_attn.softmax(dim=-1))
-            x_vis = (vis_attn @ v).transpose(1, 2).reshape(bsz, num_vis, dim)
+            x_vis = F.scaled_dot_product_attention(
+                q, k, v, dropout_p=drop_p, scale=self.scale,
+            )
+            x_vis = x_vis.transpose(1, 2).reshape(bsz, num_vis, dim)
             x_vis = self.proj_drop(self.proj(x_vis))
             return x_vis, None
 
@@ -79,14 +82,20 @@ class CrossAttention(nn.Module):
         )
         q, k, v = qkv[0], qkv[1], qkv[2]
 
-        vis_attn = (q[:, :, :num_vis] @ k[:, :, :num_vis].transpose(-2, -1)) * self.scale
-        vis_attn = self.attn_drop(vis_attn.softmax(dim=-1))
-        x_vis = (vis_attn @ v[:, :, :num_vis]).transpose(1, 2).reshape(bsz, num_vis, dim)
+        # vis self-attention: vis queries attend to vis keys/values
+        x_vis = F.scaled_dot_product_attention(
+            q[:, :, :num_vis], k[:, :, :num_vis], v[:, :, :num_vis],
+            dropout_p=drop_p, scale=self.scale,
+        )
+        x_vis = x_vis.transpose(1, 2).reshape(bsz, num_vis, dim)
         x_vis = self.proj_drop(self.proj(x_vis))
 
-        mask_attn = (q[:, :, num_vis:] @ k[:, :, :num_vis].transpose(-2, -1)) * self.scale
-        mask_attn = self.attn_drop(mask_attn.softmax(dim=-1))
-        x_mask = (mask_attn @ v[:, :, :num_vis]).transpose(1, 2).reshape(bsz, num_mask, dim)
+        # mask cross-attention: mask queries attend to vis keys/values
+        x_mask = F.scaled_dot_product_attention(
+            q[:, :, num_vis:], k[:, :, :num_vis], v[:, :, :num_vis],
+            dropout_p=drop_p, scale=self.scale,
+        )
+        x_mask = x_mask.transpose(1, 2).reshape(bsz, num_mask, dim)
         x_mask = self.proj_drop(self.proj(x_mask))
 
         return x_vis, x_mask

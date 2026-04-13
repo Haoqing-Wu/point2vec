@@ -112,7 +112,7 @@ class ShapeNet55DataModule(pl.LightningDataModule):
     ):
         super().__init__()
         self.save_hyperparameters()
-        self.num_workers = 0 if in_memory else num_workers
+        self.num_workers = num_workers
         self.persistent_workers = True if self.num_workers > 0 else False
 
     def setup(self, stage: Optional[str] = None):
@@ -133,6 +133,7 @@ class ShapeNet55DataModule(pl.LightningDataModule):
             drop_last=True,
             num_workers=self.num_workers,
             persistent_workers=self.persistent_workers,
+            pin_memory=True,
         )
 
     def val_dataloader(self):
@@ -141,6 +142,7 @@ class ShapeNet55DataModule(pl.LightningDataModule):
             batch_size=self.hparams.batch_size,  # type: ignore
             num_workers=self.num_workers,
             persistent_workers=self.persistent_workers,
+            pin_memory=True,
         )
 
     @property

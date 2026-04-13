@@ -2,7 +2,6 @@ from typing import Dict, List, Optional, Tuple
 
 import pytorch_lightning as pl
 import torch
-import torch.nn.functional as F
 
 from point2vec.models.point2vec_dino_dv import Point2VecDINODualView
 from point2vec.modules.masking import PointcloudMasking
@@ -38,8 +37,8 @@ class Point2VecDINODualViewAsym(Point2VecDINODualView):
         d2v_target_layer_part: str = "final",
         d2v_target_layer_norm: Optional[str] = "layer",
         d2v_target_norm: Optional[str] = "layer",
-        d2v_ema_tau_max: Optional[float] = 0.9998,
-        d2v_ema_tau_min: Optional[float] = 0.99999,
+        d2v_ema_tau_max: Optional[float] = 0.99999,
+        d2v_ema_tau_min: Optional[float] = 0.9998,
         d2v_ema_tau_epochs: int = 200,
         loss: str = "smooth_l1",
         learning_rate: float = 1e-3,
@@ -47,6 +46,7 @@ class Point2VecDINODualViewAsym(Point2VecDINODualView):
         cls_ce_temperature_s: float = 0.1,
         cls_ce_temperature_t: float = 0.04,
         cls_ce_scale_by_temperature_sq: bool = False,
+        cls_ce_warmup_epochs: int = 0,
         optimizer_adamw_weight_decay: float = 0.05,
         lr_scheduler_linear_warmup_epochs: int = 80,
         lr_scheduler_linear_warmup_start_lr: float = 1e-6,
@@ -81,6 +81,7 @@ class Point2VecDINODualViewAsym(Point2VecDINODualView):
         # Dual-view consistency params
         consistency_lambda: float = 0.5,
         consistency_warmup_epochs: int = 80,
+        consistency_temperature: float = 0.1,
         # Cross-prediction params
         cross_prediction_lambda: float = 0.3,
         cross_prediction_warmup_epochs: int = 80,
@@ -120,6 +121,7 @@ class Point2VecDINODualViewAsym(Point2VecDINODualView):
             cls_ce_temperature_s=cls_ce_temperature_s,
             cls_ce_temperature_t=cls_ce_temperature_t,
             cls_ce_scale_by_temperature_sq=cls_ce_scale_by_temperature_sq,
+            cls_ce_warmup_epochs=cls_ce_warmup_epochs,
             optimizer_adamw_weight_decay=optimizer_adamw_weight_decay,
             lr_scheduler_linear_warmup_epochs=lr_scheduler_linear_warmup_epochs,
             lr_scheduler_linear_warmup_start_lr=lr_scheduler_linear_warmup_start_lr,
@@ -145,6 +147,7 @@ class Point2VecDINODualViewAsym(Point2VecDINODualView):
             teacher_center_momentum=teacher_center_momentum,
             consistency_lambda=consistency_lambda,
             consistency_warmup_epochs=consistency_warmup_epochs,
+            consistency_temperature=consistency_temperature,
             cross_prediction_lambda=cross_prediction_lambda,
             cross_prediction_warmup_epochs=cross_prediction_warmup_epochs,
         )
@@ -253,8 +256,8 @@ class Point2VecDINODualViewAsym(Point2VecDINODualView):
         # -- CLS distillation (averaged, single center update) --
         cls_ce_loss = self._cls_distillation_both_views(cls1, cls2, teacher_cls)
 
-        # -- Cross-view CLS consistency --
-        consistency_loss = 1 - F.cosine_similarity(cls1, cls2, dim=-1).mean()
+        # -- Cross-view CLS consistency (InfoNCE) --
+        consistency_loss = self._compute_consistency_loss(cls1, cls2)
 
         return (
             pred_self1,

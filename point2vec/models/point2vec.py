@@ -41,8 +41,8 @@ class Point2Vec(pl.LightningModule):
         d2v_target_layer_part: str = "final",  # ffn, final
         d2v_target_layer_norm: Optional[str] = "layer",  # instance, layer, group, batch
         d2v_target_norm: Optional[str] = "layer",  # instance, layer, group, batch
-        d2v_ema_tau_max: Optional[float] = 0.9998,
-        d2v_ema_tau_min: Optional[float] = 0.99999,
+        d2v_ema_tau_max: Optional[float] = 0.99999,
+        d2v_ema_tau_min: Optional[float] = 0.9998,
         d2v_ema_tau_epochs: int = 200,
         loss: str = "smooth_l1",  # smooth_l1, mse
         learning_rate: float = 1e-3,
@@ -50,6 +50,7 @@ class Point2Vec(pl.LightningModule):
         cls_ce_temperature_s: float = 0.1, # Update_3
         cls_ce_temperature_t: float = 0.04, # Update_3
         cls_ce_scale_by_temperature_sq: bool = False,
+        cls_ce_warmup_epochs: int = 0,
         optimizer_adamw_weight_decay: float = 0.05,
         lr_scheduler_linear_warmup_epochs: int = 80,
         lr_scheduler_linear_warmup_start_lr: float = 1e-6,
@@ -207,6 +208,7 @@ class Point2Vec(pl.LightningModule):
         self.cls_ce_temperature_s = cls_ce_temperature_s
         self.cls_ce_temperature_t = cls_ce_temperature_t
         self.cls_ce_scale_by_temperature_sq = cls_ce_scale_by_temperature_sq
+        self.cls_ce_warmup_epochs = cls_ce_warmup_epochs
     
     def setup(self, stage: Optional[str] = None) -> None:
         self.teacher = EMA(
@@ -281,7 +283,12 @@ class Point2Vec(pl.LightningModule):
         return loss
 
     def weighted_cls_ce_loss(self, cls_ce_loss: torch.Tensor) -> torch.Tensor:
-        return self.cls_ce_lambda * cls_ce_loss
+        warmup = self.cls_ce_warmup_epochs
+        if warmup > 0 and self.current_epoch < warmup:
+            ramp = self.current_epoch / warmup
+        else:
+            ramp = 1.0
+        return self.cls_ce_lambda * ramp * cls_ce_loss
 
     def forward(
         self,
