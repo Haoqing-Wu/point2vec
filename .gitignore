@@ -173,9 +173,9 @@ cython_debug/
 /lightning_logs
 /wandb
 pyrightconfig.json
-.vscode
-point2vec-Pretraining-ShapeNet/
-point2vec-Classification-ScanObjectNN/
-point2vec-Pretraining-ShapeNet-PCP/
-point2vec-Pretraining-ShapeNet-PCP-Refiner/
+/.vscode
+/point2vec-Pretraining-ShapeNet
+/point2vec-Classification-ScanObjectNN
+/point2vec-Pretraining-ShapeNet-PCP
+/point2vec-Pretraining-ShapeNet-PCP-Refiner
 *.ckpt

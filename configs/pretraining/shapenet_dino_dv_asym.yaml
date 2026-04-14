@@ -4,6 +4,12 @@ trainer:
   sync_batchnorm: true
   max_epochs: 300
   precision: 16
+  callbacks:
+  - class_path: pytorch_lightning.callbacks.ModelCheckpoint
+    init_args:
+      monitor: svm_val_acc_scanobjectnn
+      mode: max
+      filename: "{epoch}-{step}-{svm_val_acc_scanobjectnn:.4f}"
 model:
   tokenizer_num_groups: 64
   tokenizer_group_size: 32
@@ -32,7 +38,7 @@ model:
   d2v_ema_tau_epochs: 300
   loss: smooth_l1
   learning_rate: 5e-4
-  cls_ce_lambda: 0.5
+  cls_ce_lambda: 0.01
   cls_ce_temperature_s: 0.1
   cls_ce_temperature_t: 0.04
   cls_ce_scale_by_temperature_sq: false
@@ -46,7 +52,7 @@ model:
   cls_proj_bottleneck_dim: 256
   teacher_center_momentum: 0.99
   # Dual-view consistency params
-  consistency_lambda: 0.5
+  consistency_lambda: 0.0
   consistency_warmup_epochs: 30
   consistency_temperature: 0.1
   # Cross-prediction params

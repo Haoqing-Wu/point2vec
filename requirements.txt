@@ -1,7 +1,7 @@
 h5py==3.12.1
 lightning_bolts==0.7.0
 matplotlib==3.10.8
-numpy==2.4.4
+numpy<2
 pytorch_lightning==1.9.5
 scikit_learn==1.8.0
 setuptools==72.1.0
